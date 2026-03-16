@@ -8,6 +8,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.quonx.ide.engine.agents.CoderAgent
 import com.quonx.ide.engine.agents.IndexerAgent
+import com.quonx.ide.engine.agents.InspectorAgent
 import com.quonx.ide.engine.agents.PlanAction
 import com.quonx.ide.engine.agents.PlannerAgent
 import com.quonx.ide.engine.context.RollingContextBuffer
@@ -15,12 +16,18 @@ import com.quonx.ide.engine.file.FileDiff
 import com.quonx.ide.engine.file.FileManagementEngine
 import com.quonx.ide.engine.indexer.CodebaseIndexer
 import com.quonx.ide.engine.indexer.FileNode
+import com.quonx.ide.engine.patch.PatchEngine
+import com.quonx.ide.engine.patch.PatchStatus
+import com.quonx.ide.engine.rag.RagEngine
 import com.quonx.ide.engine.router.ModelProviderType
 import com.quonx.ide.engine.router.MultiAgentRouter
 import com.quonx.ide.engine.router.RoutingStrategy
 import com.quonx.ide.engine.router.TaskComplexity
+import com.quonx.ide.engine.service.AgentForegroundService
+import com.quonx.ide.engine.settings.SettingsRepository
 import com.quonx.ide.engine.storage.MessageDao
 import com.quonx.ide.engine.storage.MessageEntity
+import com.quonx.ide.engine.storage.VectorEmbeddingDao
 import com.quonx.ide.ui.chat.components.AgentPhase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,12 +55,19 @@ class QuonxViewModel(
     private val indexer: CodebaseIndexer,
     private val messageDao: MessageDao,
     private val appContext: Context,
+    private val embeddingDao: VectorEmbeddingDao? = null,
+    private val settingsRepo: SettingsRepository = SettingsRepository(appContext),
 ) : ViewModel() {
 
-    private val gson    = Gson()
-    private val planner = PlannerAgent(router)
-    private val coder   = CoderAgent(router)
-    private val ctxBuf  = RollingContextBuffer()
+    private val gson        = Gson()
+    private val planner     = PlannerAgent(router)
+    private val coder       = CoderAgent(router)
+    private val inspector   = InspectorAgent(indexer, router)
+    private val patchEngine = PatchEngine()
+    private val ragEngine   = embeddingDao?.let { RagEngine(indexer, it, router) }
+    private val ctxBuf      = RollingContextBuffer()
+
+    private val sessionId get() = _projectRootUri.value?.toString() ?: "default"
 
     // ── Observable state ──────────────────────────────────────────────────────
 
@@ -85,6 +99,13 @@ class QuonxViewModel(
                 _messages.value = entities.map { it.toMessage(gson, type) }
             }
         }
+        // Load persisted settings and apply them on startup
+        viewModelScope.launch {
+            settingsRepo.settings.collect { persisted ->
+                _settings.value = persisted
+                router.strategy = persisted.routingStrategy
+            }
+        }
     }
 
     // ── Project management ────────────────────────────────────────────────────
@@ -98,6 +119,12 @@ class QuonxViewModel(
                 val tree = indexer.getTreeStructure(it)
                 ctxBuf.updateDirectoryTree(tree)
             }
+            // Kick off RAG indexing in background
+            ragEngine?.let { rag ->
+                _agentPhase.value = AgentPhase.INDEXING
+                try { rag.indexProject(uri, sessionId) } catch (_: Exception) {}
+                _agentPhase.value = AgentPhase.IDLE
+            }
         }
     }
 
@@ -107,6 +134,9 @@ class QuonxViewModel(
         viewModelScope.launch {
             _isProcessing.value = true
             _streamBuffer.value = ""
+
+            // Start foreground service to keep pipeline alive
+            AgentForegroundService.start(appContext, userPrompt.take(60))
 
             addMessage(Message(text = userPrompt, isUser = true))
 
@@ -142,20 +172,30 @@ class QuonxViewModel(
                     return@launch
                 }
 
-                // ── Phase 2: Indexer ──────────────────────────────────────────
+                // ── Phase 2: Indexer + RAG ────────────────────────────────────
                 _agentPhase.value = AgentPhase.INDEXING
+                AgentForegroundService.updateStatus(appContext, "Indexing codebase…", "INDEXING")
                 val indexAgent   = IndexerAgent(appContext, indexer, router)
                 val indexContext = if (rootUri != null) {
                     indexAgent.buildContext(rootUri, planSteps)
                 } else ""
 
+                // RAG: retrieve semantically similar chunks for additional context
+                val ragContext = if (rootUri != null && ragEngine != null) {
+                    ragEngine.retrieve(userPrompt, sessionId)
+                } else ""
+
                 val fullContext = ctxBuf.buildContext(
                     messages = _messages.value,
-                    summary  = indexContext,
+                    summary  = buildString {
+                        if (indexContext.isNotBlank()) append(indexContext)
+                        if (ragContext.isNotBlank()) { appendLine(); append(ragContext) }
+                    },
                 )
 
                 // ── Phase 3: Coder (streaming) ────────────────────────────────
                 _agentPhase.value = AgentPhase.CODING
+                AgentForegroundService.updateStatus(appContext, "Generating code…", "CODING")
                 val rawOutput = buildString {
                     coder.implementStream(
                         plan       = planText,
@@ -170,23 +210,51 @@ class QuonxViewModel(
                 _streamBuffer.value = ""
 
                 // ── Phase 4: Parse & present diffs ────────────────────────────
-                val parsed = coder.parseOutput(rawOutput)
+                // Try PatchEngine search_replace blocks first (token-efficient path)
+                val patchResults = if (rawOutput.contains("<search_replace") && rootUri != null) {
+                    val fileCache = planSteps
+                        .filter { it.action != PlanAction.EXPLAIN && it.action != PlanAction.RUN_SHELL }
+                        .mapNotNull { step ->
+                            val content = indexer.readFileContent(rootUri, step.target)
+                            content?.let { step.target to it }
+                        }.toMap()
+                    patchEngine.parseAndApplyAll(rawOutput, fileCache)
+                } else emptyList()
 
-                if (parsed.fileDiffs.isEmpty() && parsed.shellCommands.isEmpty()) {
+                val successfulPatches = patchResults.filter { it.status == PatchStatus.SUCCESS }
+                val fallbackNeeded    = patchResults.filter { it.status == PatchStatus.SEARCH_NOT_FOUND }
+
+                // Convert successful patches to FileDiffs
+                val patchDiffs = successfulPatches.mapNotNull { r ->
+                    r.patchedContent?.let { FileDiff(com.quonx.ide.engine.file.Operation.UPDATE, r.path, it) }
+                }
+
+                // Full-rewrite diffs from CoderAgent for files that couldn't be patched
+                val fullDiffs = if (fallbackNeeded.isNotEmpty() || patchResults.isEmpty()) {
+                    coder.parseOutput(rawOutput).fileDiffs
+                } else emptyList()
+
+                val allDiffs = patchDiffs + fullDiffs
+                val parsed   = coder.parseOutput(rawOutput)
+
+                if (allDiffs.isEmpty() && parsed.shellCommands.isEmpty()) {
                     addMessage(Message(text = rawOutput.ifBlank { "No output from coder agent." }, isUser = false))
                 } else {
-                    if (parsed.fileDiffs.isNotEmpty()) {
+                    if (allDiffs.isNotEmpty()) {
+                        val patchNote = if (patchDiffs.isNotEmpty())
+                            " (${patchDiffs.size} via search-replace, ${fullDiffs.size} full rewrite)" else ""
                         addMessage(
                             Message(
-                                text      = "Coder generated ${parsed.fileDiffs.size} file change(s). Review below:",
+                                text      = "Coder generated ${allDiffs.size} file change(s)$patchNote. Review below:",
                                 isUser    = false,
-                                fileDiffs = parsed.fileDiffs,
+                                fileDiffs = allDiffs,
                                 status    = MessageStatus.PENDING,
                             )
                         )
                     }
                     parsed.shellCommands.forEach { cmd ->
                         _agentPhase.value = AgentPhase.APPLYING
+                        AgentForegroundService.updateStatus(appContext, "Running: ${cmd.take(40)}", "APPLYING")
                         val result = router.routeTask(cmd, TaskComplexity.SHELL_COMMAND)
                         addMessage(Message(text = "```shell\n$ $cmd\n$result\n```", isUser = false))
                     }
@@ -198,6 +266,7 @@ class QuonxViewModel(
             } finally {
                 _isProcessing.value = false
                 _agentPhase.value   = AgentPhase.IDLE
+                AgentForegroundService.stop(appContext)
             }
         }
     }
@@ -223,6 +292,26 @@ class QuonxViewModel(
                 val rootNode = indexer.indexProject(rootUri)
                 _projectTree.value = rootNode
                 rootNode?.let { ctxBuf.updateDirectoryTree(indexer.getTreeStructure(it)) }
+
+                // ── Inspector: background lint on changed files ────────────────
+                val changedPaths = diffs
+                    .filter { it.operation != com.quonx.ide.engine.file.Operation.DELETE }
+                    .map { it.path }
+                if (changedPaths.isNotEmpty()) {
+                    val findings = buildString {
+                        inspector.inspectFiles(rootUri, changedPaths).collect { result ->
+                            if (result.findings.isNotEmpty()) {
+                                appendLine("**Inspector** – `${result.filePath}` ${result.summary}")
+                                result.findings.take(3).forEach { f ->
+                                    appendLine("  • [${f.severity.name}] ${f.message}")
+                                }
+                            }
+                        }
+                    }
+                    if (findings.isNotBlank()) {
+                        addMessage(Message(text = findings.trim(), isUser = false, agentPhase = "INSPECTOR"))
+                    }
+                }
             } catch (e: Exception) {
                 addMessage(Message(text = "Apply error: ${e.message}", isUser = false))
             } finally {
@@ -247,18 +336,24 @@ class QuonxViewModel(
                 else                         -> s
             }
         }
+        persistSettings()
     }
 
     fun updateRoutingStrategy(strategy: RoutingStrategy) {
         _settings.update { it.copy(routingStrategy = strategy) }
         router.strategy = strategy
+        persistSettings()
     }
 
-    fun updateOllamaUrl(url: String)           { _settings.update { it.copy(ollamaUrl = url) } }
-    fun updateOllamaModel(model: String)       { _settings.update { it.copy(ollamaModel = model) } }
-    fun updateLlamaModelPath(path: String)     { _settings.update { it.copy(llamaModelPath = path) } }
-    fun updateRollingContext(enabled: Boolean) { _settings.update { it.copy(rollingContextEnabled = enabled) } }
-    fun updateIncludeTree(enabled: Boolean)    { _settings.update { it.copy(includeTreeInContext = enabled) } }
+    fun updateOllamaUrl(url: String)           { _settings.update { it.copy(ollamaUrl = url) };           persistSettings() }
+    fun updateOllamaModel(model: String)       { _settings.update { it.copy(ollamaModel = model) };       persistSettings() }
+    fun updateLlamaModelPath(path: String)     { _settings.update { it.copy(llamaModelPath = path) };     persistSettings() }
+    fun updateRollingContext(enabled: Boolean) { _settings.update { it.copy(rollingContextEnabled = enabled) }; persistSettings() }
+    fun updateIncludeTree(enabled: Boolean)    { _settings.update { it.copy(includeTreeInContext = enabled) };  persistSettings() }
+
+    private fun persistSettings() {
+        viewModelScope.launch { settingsRepo.saveSettings(_settings.value) }
+    }
 
     fun clearHistory() {
         viewModelScope.launch {

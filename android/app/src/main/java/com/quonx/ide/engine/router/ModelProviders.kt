@@ -69,6 +69,8 @@ private fun buildClient(): OkHttpClient = OkHttpClient.Builder()
     .writeTimeout(30, TimeUnit.SECONDS)
     .build()
 
+private fun buildStreamClient(): OkHttpClient = SseStreamParser.buildStreamingClient()
+
 // ── Cloud Provider ─────────────────────────────────────────────────────────────
 
 /**
@@ -80,8 +82,9 @@ class CloudModelProviderImpl(
     private var activeProvider: ModelProviderType = ModelProviderType.OPENROUTER,
 ) : CloudModelProvider {
 
-    private val client = buildClient()
-    private val gson   = Gson()
+    private val client       = buildClient()
+    private val streamClient = buildStreamClient()
+    private val gson         = Gson()
 
     fun updateConfig(type: ModelProviderType, config: ProviderConfig) {
         configs = configs + (type to config)
@@ -110,8 +113,87 @@ class CloudModelProviderImpl(
         model: String?,
         onChunk: (String) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val full = generateResponse(prompt, model)
-        full.chunked(64).forEach { onChunk(it) }
+        when (activeProvider) {
+            ModelProviderType.OPENROUTER -> openRouterStream(prompt, model, onChunk)
+            ModelProviderType.GEMINI     -> geminiStream(prompt, model, onChunk)
+            ModelProviderType.MISTRAL    -> mistralStream(prompt, model, onChunk)
+            ModelProviderType.COHERE     -> {
+                generateResponse(prompt, model).chunked(48).forEach { onChunk(it) }
+            }
+            else -> openRouterStream(prompt, model, onChunk)
+        }
+    }
+
+    // ── Real SSE stream implementations ───────────────────────────────────────
+
+    private fun openRouterStream(
+        prompt: String,
+        model: String?,
+        onChunk: (String) -> Unit,
+    ) {
+        val c = cfg(ModelProviderType.OPENROUTER)
+        if (c.apiKey.isBlank()) { onChunk(errorNoKey("OpenRouter")); return }
+        val selectedModel = model ?: c.defaultModel.ifBlank { "google/gemini-pro" }
+        val bodyJson = gson.toJson(mapOf(
+            "model"      to selectedModel,
+            "messages"   to listOf(mapOf("role" to "user", "content" to prompt)),
+            "stream"     to true,
+            "max_tokens" to 4096,
+        ))
+        SseStreamParser.streamOpenAiCompat(
+            client      = streamClient,
+            url         = "https://openrouter.ai/api/v1/chat/completions",
+            headers     = mapOf(
+                "Authorization" to "Bearer ${c.apiKey}",
+                "HTTP-Referer"  to "https://quonx.ide",
+                "X-Title"       to "Quonx IDE",
+            ),
+            requestBody = bodyJson,
+            onChunk     = onChunk,
+        )
+    }
+
+    private fun geminiStream(
+        prompt: String,
+        model: String?,
+        onChunk: (String) -> Unit,
+    ) {
+        val c = cfg(ModelProviderType.GEMINI)
+        if (c.apiKey.isBlank()) { onChunk(errorNoKey("Gemini")); return }
+        val selectedModel = model ?: c.defaultModel.ifBlank { "gemini-pro" }
+        val bodyJson = gson.toJson(mapOf(
+            "contents" to listOf(mapOf("parts" to listOf(mapOf("text" to prompt))))
+        ))
+        SseStreamParser.streamGemini(
+            client      = streamClient,
+            baseUrl     = "https://generativelanguage.googleapis.com/",
+            model       = selectedModel,
+            apiKey      = c.apiKey,
+            requestBody = bodyJson,
+            onChunk     = onChunk,
+        )
+    }
+
+    private fun mistralStream(
+        prompt: String,
+        model: String?,
+        onChunk: (String) -> Unit,
+    ) {
+        val c = cfg(ModelProviderType.MISTRAL)
+        if (c.apiKey.isBlank()) { onChunk(errorNoKey("Mistral")); return }
+        val selectedModel = model ?: c.defaultModel.ifBlank { "mistral-medium" }
+        val bodyJson = gson.toJson(mapOf(
+            "model"    to selectedModel,
+            "messages" to listOf(mapOf("role" to "user", "content" to prompt)),
+            "stream"   to true,
+        ))
+        SseStreamParser.streamOpenAiCompat(
+            client      = streamClient,
+            url         = "https://api.mistral.ai/v1/chat/completions",
+            headers     = mapOf("Authorization" to "Bearer ${c.apiKey}"),
+            requestBody = bodyJson,
+            onChunk     = onChunk,
+        )
     }
 
     private suspend fun openRouterComplete(prompt: String, model: String?): String {
@@ -262,8 +344,43 @@ class LocalModelProviderImpl(
         model: String?,
         onChunk: (String) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val full = generateResponse(prompt, model)
-        full.chunked(64).forEach { onChunk(it) }
+        if (llamaEngine != null) {
+            // JNI: generate then emit whole response (llama.cpp JNI is blocking)
+            llamaEngine.generate(prompt).chunked(64).forEach { onChunk(it) }
+        } else {
+            ollamaStream(prompt, model, onChunk)
+        }
+    }
+
+    private fun ollamaStream(prompt: String, model: String?, onChunk: (String) -> Unit) {
+        // Ollama supports streaming: POST /api/generate with "stream": true
+        // Each line is a JSON object with "response" field
+        val bodyJson = gson.toJson(mapOf(
+            "model"  to (model ?: defaultModel),
+            "prompt" to prompt,
+            "stream" to true,
+        ))
+        val req = okhttp3.Request.Builder()
+            .url("$baseUrl/api/generate")
+            .post(bodyJson.toRequestBody("application/json".toMediaType()))
+            .build()
+        try {
+            SseStreamParser.buildStreamingClient().newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) { onChunk("Ollama HTTP ${resp.code}"); return }
+                val reader = resp.body?.charStream()?.buffered() ?: return
+                reader.lineSequence().forEach { line ->
+                    if (line.isBlank()) return@forEach
+                    runCatching {
+                        @Suppress("UNCHECKED_CAST")
+                        val map  = gson.fromJson(line, Map::class.java)
+                        val text = map["response"] as? String ?: return@runCatching
+                        if (text.isNotEmpty()) onChunk(text)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            onChunk("Ollama stream error: ${e.message}")
+        }
     }
 
     private fun ollamaGenerate(prompt: String, model: String?): String {

@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
         val database       = QuonxDatabase.getDatabase(this)
         val messageDao     = database.messageDao()
         val projectDao     = database.projectDao()
+        val embeddingDao   = database.vectorEmbeddingDao()
         val apkLab         = ApkLabEngine(this)
         val projectManager = ProjectManager(this, projectDao, indexer)
         val appContext     = applicationContext
@@ -74,7 +75,7 @@ class MainActivity : ComponentActivity() {
         val quonxFactory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                QuonxViewModel(router, fileEngine, indexer, messageDao, appContext) as T
+                QuonxViewModel(router, fileEngine, indexer, messageDao, appContext, embeddingDao) as T
         }
 
         val apkLabFactory = object : ViewModelProvider.Factory {
