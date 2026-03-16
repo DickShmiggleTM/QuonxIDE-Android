@@ -1,0 +1,118 @@
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: var(--font-sans-var);
+  --font-mono: var(--font-mono-var);
+
+  --color-bg-main: var(--bg-main);
+  --color-bg-panel: var(--bg-panel);
+  --color-bg-input: var(--bg-input);
+  --color-border-color: var(--border-color);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-success: var(--success);
+  --color-error: var(--error);
+  --color-info: var(--info);
+}
+
+@layer base {
+  :root {
+    --bg-main: #0A0A0B;
+    --bg-panel: #0F0F12;
+    --bg-input: #16161A;
+    --border-color: #1F1F23;
+    --text-primary: #E4E4E7;
+    --text-secondary: #71717A;
+    --text-muted: #3F3F46;
+    --accent: #F27D26;
+    --accent-hover: #FF8D36;
+    --success: #10B981;
+    --error: #F43F5E;
+    --info: #60A5FA;
+    --font-mono-var: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    --font-sans-var: "Inter", ui-sans-serif, system-ui, sans-serif;
+  }
+
+  .theme-retro {
+    --bg-main: #008080;
+    --bg-panel: #C0C0C0;
+    --bg-input: #FFFFFF;
+    --border-color: #808080;
+    --text-primary: #000000;
+    --text-secondary: #000000;
+    --text-muted: #808080;
+    --accent: #000080;
+    --accent-hover: #0000FF;
+    --success: #008000;
+    --error: #FF0000;
+    --info: #0000FF;
+    --font-mono-var: "MS Sans Serif", "Tahoma", sans-serif;
+    --font-sans-var: "MS Sans Serif", "Tahoma", sans-serif;
+  }
+
+  .theme-hacker {
+    --bg-main: #000000;
+    --bg-panel: #050505;
+    --bg-input: #0A0A0A;
+    --border-color: #00FF00;
+    --text-primary: #00FF00;
+    --text-secondary: #00AA00;
+    --text-muted: #005500;
+    --accent: #00FF00;
+    --accent-hover: #55FF55;
+    --success: #00FF00;
+    --error: #FF0000;
+    --info: #00FFFF;
+    --font-mono-var: "Courier New", Courier, monospace;
+    --font-sans-var: "Courier New", Courier, monospace;
+  }
+
+  .theme-cyberpunk {
+    --bg-main: #0B001A;
+    --bg-panel: #1A0033;
+    --bg-input: #2A004D;
+    --border-color: #FF00FF;
+    --text-primary: #00FFFF;
+    --text-secondary: #FF00FF;
+    --text-muted: #800080;
+    --accent: #FF00FF;
+    --accent-hover: #FF66FF;
+    --success: #00FF00;
+    --error: #FF0000;
+    --info: #00FFFF;
+    --font-mono-var: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    --font-sans-var: "Inter", ui-sans-serif, system-ui, sans-serif;
+  }
+
+  * {
+    @apply border-border-color;
+  }
+  
+  body {
+    @apply bg-bg-main text-text-primary antialiased;
+    font-family: var(--font-mono-var);
+  }
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-panel);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border-radius: 10px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
