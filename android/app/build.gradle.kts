@@ -12,15 +12,22 @@ android {
         applicationId = "com.quonx.ide"
         minSdk        = 26
         targetSdk     = 34
-        versionCode   = 1
-        versionName   = "1.0"
+        versionCode   = 2
+        versionName   = "2.0-ultra"
 
         externalNativeBuild {
-            cmake { cppFlags("") }
+            cmake { cppFlags("-std=c++17") }
+        }
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
         }
     }
 
     buildTypes {
+        debug {
+            isDebuggable = true
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -51,6 +58,8 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "META-INF/INDEX.LIST"
+            excludes += "META-INF/io.netty.versions.properties"
         }
     }
 }
@@ -65,6 +74,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.animation:animation")
+    implementation("androidx.compose.foundation:foundation")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 
@@ -100,4 +110,11 @@ dependencies {
 
     // ── DataStore (settings persistence) ──────────────────────────────────
     implementation("androidx.datastore:datastore-preferences:1.0.0")
+
+    // ── FileProvider (APK install intent) ─────────────────────────────────
+    implementation("androidx.core:core-ktx:1.12.0")
+
+    // ── XmlPullParser is provided by Android SDK (no extra dep needed)
+    // ── java.util.zip    is provided by Android SDK (no extra dep needed)
+    // ── android.net.LocalSocket is provided by Android SDK
 }

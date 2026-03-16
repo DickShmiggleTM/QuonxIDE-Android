@@ -48,7 +48,7 @@ class QuonxViewModel(
     private val indexer: CodebaseIndexer,
     private val messageDao: MessageDao,
     private val appContext: Context,
-) : ViewModel() {
+) : ViewModel(), SettingsHost {
 
     private val gson    = Gson()
     private val planner = PlannerAgent(router)

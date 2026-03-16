@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- APK Lab working directory in internal cache -->
+    <cache-path name="apk_lab" path="apk_lab/" />
+    <!-- General internal files -->
+    <files-path name="app_files" path="." />
+    <!-- External app-specific files (no extra permission needed) -->
+    <external-files-path name="external_files" path="." />
+</paths>

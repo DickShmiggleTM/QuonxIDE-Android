@@ -10,38 +10,72 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.quonx.ide.engine.apk.ApkEngine
 import com.quonx.ide.engine.file.FileManagementEngine
 import com.quonx.ide.engine.indexer.CodebaseIndexer
+import com.quonx.ide.engine.inference.InferenceRouter
+import com.quonx.ide.engine.inference.LocalRestBridge
+import com.quonx.ide.engine.inference.TermuxSocketBridge
+import com.quonx.ide.engine.project.ProjectManager
 import com.quonx.ide.engine.router.CloudModelProviderImpl
 import com.quonx.ide.engine.router.LocalModelProviderImpl
 import com.quonx.ide.engine.router.MultiAgentRouter
 import com.quonx.ide.engine.shell.TermuxEngine
 import com.quonx.ide.engine.storage.QuonxDatabase
-import com.quonx.ide.ui.chat.QuonxChatScreen
-import com.quonx.ide.ui.chat.QuonxViewModel
+import com.quonx.ide.ui.chat.QuonxUltraChatScreen
+import com.quonx.ide.ui.chat.QuonxUltraViewModel
+import com.quonx.ide.ui.terminal.TerminalViewModel
 import com.quonx.ide.ui.theme.QuonxIDETheme
 
 class MainActivity : ComponentActivity() {
 
-    private lateinit var quonxViewModel: QuonxViewModel
+    private lateinit var ultraViewModel: QuonxUltraViewModel
+    private lateinit var terminalViewModel: TerminalViewModel
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // ── Dependency wiring ──────────────────────────────────────────────────
+        val db            = QuonxDatabase.getDatabase(this)
         val cloudProvider = CloudModelProviderImpl()
         val localProvider = LocalModelProviderImpl()
         val termuxEngine  = TermuxEngine(this)
         val router        = MultiAgentRouter(cloudProvider, localProvider, termuxEngine)
         val fileEngine    = FileManagementEngine(this)
         val indexer       = CodebaseIndexer(this)
-        val database      = QuonxDatabase.getDatabase(this)
-        val messageDao    = database.messageDao()
+        val apkEngine     = ApkEngine(this)
         val appContext    = applicationContext
 
-        val factory = object : ViewModelProvider.Factory {
+        // InferenceRouter: UDS → REST → Cloud
+        val socketBridge  = TermuxSocketBridge()
+        val restBridge    = LocalRestBridge()
+        val inferenceRouter = InferenceRouter(socketBridge, restBridge, cloudProvider)
+
+        // ProjectManager with shared Room DAOs
+        val projectManager = ProjectManager(
+            context    = this,
+            projectDao = db.projectDao(),
+            chunkDao   = db.codeChunkDao(),
+            indexer    = indexer,
+        )
+
+        val ultraFactory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return QuonxViewModel(router, fileEngine, indexer, messageDao, appContext) as T
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = when {
+                modelClass.isAssignableFrom(QuonxUltraViewModel::class.java) ->
+                    QuonxUltraViewModel(
+                        router         = router,
+                        inferenceRouter = inferenceRouter,
+                        fileEngine     = fileEngine,
+                        indexer        = indexer,
+                        messageDao     = db.messageDao(),
+                        projectManager = projectManager,
+                        apkEngine      = apkEngine,
+                        appContext      = appContext,
+                    ) as T
+                modelClass.isAssignableFrom(TerminalViewModel::class.java) ->
+                    TerminalViewModel(termuxEngine, inferenceRouter) as T
+                else -> throw IllegalArgumentException("Unknown ViewModel: ${modelClass.name}")
             }
         }
 
@@ -51,8 +85,9 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color    = androidx.compose.ui.graphics.Color.Transparent,
                 ) {
-                    quonxViewModel = viewModel(factory = factory)
-                    QuonxChatScreen(quonxViewModel)
+                    ultraViewModel   = viewModel(factory = ultraFactory)
+                    terminalViewModel = viewModel(factory = ultraFactory)
+                    QuonxUltraChatScreen(ultraViewModel, terminalViewModel)
                 }
             }
         }
@@ -60,14 +95,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleIntent(intent)
-    }
-
-    private fun handleIntent(intent: Intent) {
         if (intent.action == "com.quonx.ide.action.QUONX") {
             val prompt = intent.getStringExtra("prompt") ?: return
-            if (::quonxViewModel.isInitialized) {
-                quonxViewModel.processQuonx(prompt)
+            if (::ultraViewModel.isInitialized) {
+                ultraViewModel.processQuonx(prompt)
             }
         }
     }

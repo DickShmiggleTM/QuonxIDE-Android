@@ -2,20 +2,23 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.quonx.ide">
 
-    <!-- Network -->
+    <!-- ── Network ──────────────────────────────────────────────────────────── -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- SAF - no MANAGE_EXTERNAL_STORAGE needed; scoped storage via DocumentFile -->
+    <!-- ── SAF (no MANAGE_EXTERNAL_STORAGE; DocumentFile handles scoped storage) -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
 
-    <!-- Termux command bridge -->
+    <!-- ── Termux bridge (RUN_COMMAND + Unix Socket) ────────────────────────── -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
-    <!-- Foreground service for long-running agent tasks -->
+    <!-- ── APK installation ─────────────────────────────────────────────────── -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- ── Foreground service (long-running agent tasks) ────────────────────── -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
@@ -26,6 +29,7 @@
         android:theme="@style/Theme.QuonxIDE"
         android:usesCleartextTraffic="true">
 
+        <!-- ── Main activity ────────────────────────────────────────────────── -->
         <activity
             android:name="com.quonx.ide.ui.MainActivity"
             android:exported="true"
@@ -36,11 +40,23 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- External prompt injection from Termux / Tasker / Shortcuts -->
             <intent-filter>
                 <action android:name="com.quonx.ide.action.QUONX" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- ── FileProvider for APK install intents ─────────────────────────── -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_provider_paths" />
+        </provider>
 
     </application>
 

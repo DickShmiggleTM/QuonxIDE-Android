@@ -48,14 +48,14 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.quonx.ide.engine.router.ModelProviderType
 import com.quonx.ide.engine.router.RoutingStrategy
-import com.quonx.ide.ui.chat.QuonxViewModel
+import com.quonx.ide.ui.chat.SettingsHost
 import com.quonx.ide.ui.theme.QuonxBackground
 import com.quonx.ide.ui.theme.QuonxSurfaceVariant
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
-    viewModel: QuonxViewModel,
+    viewModel: SettingsHost,
     onBack: () -> Unit,
 ) {
     val settings by viewModel.settings.collectAsState()
