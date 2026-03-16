@@ -9,7 +9,8 @@ import java.io.OutputStreamWriter
  * Quonx File Engine
  * Manages SAF permissions, recursive indexing, and autonomous file modification.
  */
-class FileManagementEngine(private val context: Context) {
+class FileManagementEngine(val contextRef: Context) {
+    private val context get() = contextRef
 
     /**
      * Executes a parsed diff on the local file system.
@@ -51,7 +52,19 @@ class FileManagementEngine(private val context: Context) {
     }
 
     private fun deleteFile(root: DocumentFile, path: String) {
-        val file = findFileByPath(root, path) ?: file.delete()
+        val file = findFileByPath(root, path) ?: return
+        file.delete()
+    }
+
+    /** Read raw bytes of a file by SAF path segments. Returns null if not found. */
+    fun readFile(rootUri: Uri, relativePath: String): String? {
+        val root = DocumentFile.fromTreeUri(context, rootUri) ?: return null
+        val file = findFileByPath(root, relativePath) ?: return null
+        return try {
+            context.contentResolver.openInputStream(file.uri)?.use { it.bufferedReader().readText() }
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun findFileByPath(root: DocumentFile, path: String): DocumentFile? {
