@@ -5,9 +5,19 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 
-@Database(entities = [MessageEntity::class], version = 1, exportSchema = false)
+@Database(
+    entities = [
+        MessageEntity::class,
+        SessionEntity::class,
+        VectorEmbeddingEntity::class,
+    ],
+    version = 2,
+    exportSchema = false,
+)
 abstract class QuonxDatabase : RoomDatabase() {
     abstract fun messageDao(): MessageDao
+    abstract fun sessionDao(): SessionDao
+    abstract fun vectorEmbeddingDao(): VectorEmbeddingDao
 
     companion object {
         @Volatile
@@ -18,8 +28,10 @@ abstract class QuonxDatabase : RoomDatabase() {
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
                     QuonxDatabase::class.java,
-                    "quonx_database"
-                ).build()
+                    "quonx_database",
+                )
+                    .fallbackToDestructiveMigration()
+                    .build()
                 INSTANCE = instance
                 instance
             }

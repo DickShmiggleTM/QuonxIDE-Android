@@ -23,6 +23,32 @@ Architecting an autonomous, agentic Android IDE.
 - [x] Local llama.cpp Integration (JNI Bridge)
 - [x] Tree-sitter Context Indexing (Syntax-Aware)
 
+## Architecture (v2 – Full Implementation)
+
+```
+android/app/src/main/java/com/quonx/ide/
+├── engine/
+│   ├── agents/         PlannerAgent · IndexerAgent · CoderAgent
+│   ├── context/        RollingContextBuffer
+│   ├── file/           FileManagementEngine (SAF CRUD + diff parser)
+│   ├── indexer/        CodebaseIndexer · TreeSitterEngine (JNI + regex fallback)
+│   ├── local/          LlamaEngine (JNI bridge stubs for llama.cpp)
+│   ├── router/         RouterInterfaces · ModelProviders (OR/Gemini/Mistral/Cohere/Ollama)
+│   │                   MultiAgentRouter
+│   ├── shell/          TermuxEngine (RUN_COMMAND intent bridge)
+│   └── storage/        Room: MessageEntity · SessionEntity · VectorEmbeddingEntity
+│                       MessageDao · SessionDao · VectorEmbeddingDao · QuonxDatabase
+└── ui/
+    ├── MainActivity    Single-Activity host, ViewModel factory
+    ├── chat/           QuonxChatScreen · QuonxViewModel · QuonxSettings
+    │   └── components/ MessageBubble · DiffViewer · AgentStatusBadge · ProjectTreePanel
+    ├── settings/       SettingsScreen (API keys, routing, local model config)
+    └── theme/          QuonxIDETheme (dark cyber palette)
+```
+
 ## Known Debt
-- SAF tree permissions require runtime user interaction.
-- Local LLM native execution (llama.cpp) requires cross-compilation for Android.
+- SAF tree permissions require runtime user interaction (ACTION_OPEN_DOCUMENT_TREE).
+- Local LLM native execution (llama.cpp) requires cross-compilation for Android arm64-v8a.
+- Streaming SSE for OpenRouter/Mistral uses chunked-simulation; real SSE parser can be added.
+- Settings are in-memory only; DataStore persistence is wired but not yet fully connected.
+- Vector embeddings stored as CSV; a real FAISS/Annoy index would improve RAG quality.

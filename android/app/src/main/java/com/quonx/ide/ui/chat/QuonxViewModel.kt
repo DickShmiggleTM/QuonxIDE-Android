@@ -1,171 +1,232 @@
 package com.quonx.ide.ui.chat
 
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.quonx.ide.engine.agents.CoderAgent
+import com.quonx.ide.engine.agents.IndexerAgent
+import com.quonx.ide.engine.agents.PlanAction
+import com.quonx.ide.engine.agents.PlannerAgent
+import com.quonx.ide.engine.context.RollingContextBuffer
 import com.quonx.ide.engine.file.FileDiff
 import com.quonx.ide.engine.file.FileManagementEngine
-import com.quonx.ide.engine.file.Operation
 import com.quonx.ide.engine.indexer.CodebaseIndexer
+import com.quonx.ide.engine.indexer.FileNode
+import com.quonx.ide.engine.router.ModelProviderType
 import com.quonx.ide.engine.router.MultiAgentRouter
+import com.quonx.ide.engine.router.RoutingStrategy
 import com.quonx.ide.engine.router.TaskComplexity
 import com.quonx.ide.engine.storage.MessageDao
 import com.quonx.ide.engine.storage.MessageEntity
+import com.quonx.ide.ui.chat.components.AgentPhase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.util.*
+import java.util.UUID
 
 enum class MessageStatus { PENDING, APPROVED, REJECTED, NONE }
 
 data class Message(
-    val id: String = UUID.randomUUID().toString(),
+    val id: String               = UUID.randomUUID().toString(),
     val text: String,
     val isUser: Boolean,
-    val diff: String? = null,
+    val diff: String?            = null,
     val fileDiffs: List<FileDiff>? = null,
-    val status: MessageStatus = MessageStatus.NONE,
-    val timestamp: Long = System.currentTimeMillis()
+    val status: MessageStatus    = MessageStatus.NONE,
+    val timestamp: Long          = System.currentTimeMillis(),
+    val agentPhase: String       = "",
 )
 
 class QuonxViewModel(
     private val router: MultiAgentRouter,
     private val fileEngine: FileManagementEngine,
     private val indexer: CodebaseIndexer,
-    private val messageDao: MessageDao
+    private val messageDao: MessageDao,
+    private val appContext: Context,
 ) : ViewModel() {
 
+    private val gson    = Gson()
+    private val planner = PlannerAgent(router)
+    private val coder   = CoderAgent(router)
+    private val ctxBuf  = RollingContextBuffer()
+
+    // ── Observable state ──────────────────────────────────────────────────────
+
     private val _messages = MutableStateFlow<List<Message>>(emptyList())
-    val messages: StateFlow<List<Message>> = _messages
+    val messages: StateFlow<List<Message>> = _messages.asStateFlow()
 
     private val _isProcessing = MutableStateFlow(false)
-    val isProcessing: StateFlow<Boolean> = _isProcessing
+    val isProcessing: StateFlow<Boolean> = _isProcessing.asStateFlow()
 
     private val _projectRootUri = MutableStateFlow<Uri?>(null)
-    val projectRootUri: StateFlow<Uri?> = _projectRootUri
+    val projectRootUri: StateFlow<Uri?> = _projectRootUri.asStateFlow()
+
+    private val _projectTree = MutableStateFlow<FileNode?>(null)
+    val projectTree: StateFlow<FileNode?> = _projectTree.asStateFlow()
+
+    private val _agentPhase = MutableStateFlow(AgentPhase.IDLE)
+    val agentPhase: StateFlow<AgentPhase> = _agentPhase.asStateFlow()
+
+    private val _streamBuffer = MutableStateFlow("")
+    val streamBuffer: StateFlow<String> = _streamBuffer.asStateFlow()
+
+    private val _settings = MutableStateFlow(QuonxSettings())
+    val settings: StateFlow<QuonxSettings> = _settings.asStateFlow()
 
     init {
         viewModelScope.launch {
             messageDao.getAllMessages().collect { entities ->
-                val gson = Gson()
                 val type = object : TypeToken<List<FileDiff>>() {}.type
-                _messages.value = entities.map { entity ->
-                    Message(
-                        id = entity.id,
-                        text = entity.text,
-                        isUser = entity.isUser,
-                        diff = entity.diff,
-                        fileDiffs = entity.fileDiffsJson?.let { gson.fromJson(it, type) },
-                        status = MessageStatus.valueOf(entity.status),
-                        timestamp = entity.timestamp
-                    )
-                }
+                _messages.value = entities.map { it.toMessage(gson, type) }
             }
         }
     }
+
+    // ── Project management ────────────────────────────────────────────────────
 
     fun setProjectRoot(uri: Uri) {
         _projectRootUri.value = uri
-    }
-
-    private suspend fun addMessage(message: Message) {
-        // Add to local state
-        _messages.value += message
-        
-        // Persist to Room Database
-        val gson = Gson()
-        val entity = MessageEntity(
-            id = message.id,
-            text = message.text,
-            isUser = message.isUser,
-            diff = message.diff,
-            fileDiffsJson = message.fileDiffs?.let { gson.toJson(it) },
-            status = message.status.name,
-            timestamp = message.timestamp
-        )
-        messageDao.insertMessage(entity)
-    }
-
-    fun processQuonx(quonx: String) {
         viewModelScope.launch {
-            _isProcessing.value = true
-            
-            // 1. Add user message
-            addMessage(Message(text = quonx, isUser = true))
-
-            try {
-                // Check if it's a direct shell command
-                if (quonx.startsWith("!") || quonx.startsWith("shell:")) {
-                    val command = if (quonx.startsWith("!")) quonx.substring(1) else quonx.substring(6)
-                    val shellResult = router.routeTask(command.trim(), TaskComplexity.SHELL_COMMAND)
-                    addMessage(Message(text = "Shell: $shellResult", isUser = false))
-                    return@launch
-                }
-
-                // 2. Planner Agent: Conceptualize changes
-                val plan = router.routeTask("Plan for: $quonx", TaskComplexity.ARCHITECTURAL)
-                addMessage(Message(text = "Planner: $plan", isUser = false))
-
-                // 3. Indexer Agent: Retrieve current codebase context
-                val contextPrompt = projectRootUri.value?.let { uri ->
-                    val rootNode = indexer.indexProject(uri)
-                    rootNode?.let {
-                        val tree = indexer.getTreeStructure(it)
-                        "\n\nCurrent Project Structure:\n$tree"
-                    }
-                } ?: ""
-
-                // 3.5 Rolling Context Buffer: Get recent chat history
-                val recentMessages = _messages.value.takeLast(10).joinToString("\n") { 
-                    val role = if (it.isUser) "User" else "AI"
-                    "$role: ${it.text}"
-                }
-                val historyPrompt = if (recentMessages.isNotEmpty()) "\n\nRecent Conversation History:\n$recentMessages" else ""
-
-                // 4. Coder Agent: Generate implementation with context
-                val coderPrompt = "Implement the following plan: $plan$contextPrompt$historyPrompt"
-                val implementation = router.routeTask(coderPrompt, TaskComplexity.ARCHITECTURAL)
-                
-                // 5. Check if the implementation suggests a shell command
-                if (implementation.contains("RUN_SHELL:")) {
-                    val command = implementation.substringAfter("RUN_SHELL:").trim()
-                    val shellResult = router.routeTask(command, TaskComplexity.SHELL_COMMAND)
-                    addMessage(Message(text = "Shell: $shellResult", isUser = false))
-                }
-
-                // 6. Parse diff from implementation (simplified for now)
-                val diff = extractDiff(implementation)
-                val fileDiffs = parseFileDiffs(diff)
-                
-                addMessage(Message(
-                    text = "Coder: Implementation generated.",
-                    isUser = false,
-                    diff = diff,
-                    fileDiffs = fileDiffs,
-                    status = if (fileDiffs != null) MessageStatus.PENDING else MessageStatus.NONE
-                ))
-
-            } catch (e: Exception) {
-                addMessage(Message(text = "Error: ${e.message}", isUser = false))
-            } finally {
-                _isProcessing.value = false
+            val rootNode = indexer.indexProject(uri)
+            _projectTree.value = rootNode
+            rootNode?.let {
+                val tree = indexer.getTreeStructure(it)
+                ctxBuf.updateDirectoryTree(tree)
             }
         }
     }
 
+    // ── Core pipeline ─────────────────────────────────────────────────────────
+
+    fun processQuonx(userPrompt: String) {
+        viewModelScope.launch {
+            _isProcessing.value = true
+            _streamBuffer.value = ""
+
+            addMessage(Message(text = userPrompt, isUser = true))
+
+            try {
+                // Shell shortcut
+                if (userPrompt.startsWith("!") || userPrompt.startsWith("shell:")) {
+                    val cmd    = userPrompt.removePrefix("!").removePrefix("shell:").trim()
+                    val result = router.routeTask(cmd, TaskComplexity.SHELL_COMMAND)
+                    addMessage(Message(text = "```\n$result\n```", isUser = false))
+                    return@launch
+                }
+
+                val rootUri = _projectRootUri.value
+
+                // ── Phase 1: Planner ──────────────────────────────────────────
+                _agentPhase.value = AgentPhase.PLANNING
+                val projectContext = buildProjectContext(rootUri)
+                val planText  = planner.plan(userPrompt, projectContext)
+                val planSteps = planner.parsePlan(planText)
+
+                addMessage(
+                    Message(
+                        text       = "**Architex Plan**\n\n$planText",
+                        isUser     = false,
+                        agentPhase = "PLANNING",
+                    )
+                )
+
+                // Handle EXPLAIN-only responses (no file changes needed)
+                if (planSteps.all { it.action == PlanAction.EXPLAIN }) {
+                    val explanation = router.routeTask(userPrompt, TaskComplexity.SIMPLE)
+                    addMessage(Message(text = explanation, isUser = false))
+                    return@launch
+                }
+
+                // ── Phase 2: Indexer ──────────────────────────────────────────
+                _agentPhase.value = AgentPhase.INDEXING
+                val indexAgent   = IndexerAgent(appContext, indexer, router)
+                val indexContext = if (rootUri != null) {
+                    indexAgent.buildContext(rootUri, planSteps)
+                } else ""
+
+                val fullContext = ctxBuf.buildContext(
+                    messages = _messages.value,
+                    summary  = indexContext,
+                )
+
+                // ── Phase 3: Coder (streaming) ────────────────────────────────
+                _agentPhase.value = AgentPhase.CODING
+                val rawOutput = buildString {
+                    coder.implementStream(
+                        plan       = planText,
+                        context    = fullContext,
+                        userPrompt = userPrompt,
+                    ) { chunk ->
+                        append(chunk)
+                        _streamBuffer.update { it + chunk }
+                    }
+                }
+
+                _streamBuffer.value = ""
+
+                // ── Phase 4: Parse & present diffs ────────────────────────────
+                val parsed = coder.parseOutput(rawOutput)
+
+                if (parsed.fileDiffs.isEmpty() && parsed.shellCommands.isEmpty()) {
+                    addMessage(Message(text = rawOutput.ifBlank { "No output from coder agent." }, isUser = false))
+                } else {
+                    if (parsed.fileDiffs.isNotEmpty()) {
+                        addMessage(
+                            Message(
+                                text      = "Coder generated ${parsed.fileDiffs.size} file change(s). Review below:",
+                                isUser    = false,
+                                fileDiffs = parsed.fileDiffs,
+                                status    = MessageStatus.PENDING,
+                            )
+                        )
+                    }
+                    parsed.shellCommands.forEach { cmd ->
+                        _agentPhase.value = AgentPhase.APPLYING
+                        val result = router.routeTask(cmd, TaskComplexity.SHELL_COMMAND)
+                        addMessage(Message(text = "```shell\n$ $cmd\n$result\n```", isUser = false))
+                    }
+                }
+
+            } catch (e: Exception) {
+                addMessage(Message(text = "Error: ${e.message}", isUser = false))
+                _agentPhase.value = AgentPhase.ERROR
+            } finally {
+                _isProcessing.value = false
+                _agentPhase.value   = AgentPhase.IDLE
+            }
+        }
+    }
+
+    // ── Diff application ──────────────────────────────────────────────────────
+
     fun applyChanges(messageId: String) {
-        val rootUri = projectRootUri.value ?: return
+        val rootUri = _projectRootUri.value ?: run {
+            viewModelScope.launch {
+                addMessage(Message(text = "No project folder open. Tap the folder icon to select one.", isUser = false))
+            }
+            return
+        }
         val message = _messages.value.find { it.id == messageId } ?: return
-        val diffs = message.fileDiffs ?: return
+        val diffs   = message.fileDiffs ?: return
 
         viewModelScope.launch {
+            _agentPhase.value = AgentPhase.APPLYING
             try {
                 diffs.forEach { fileEngine.applyDiff(rootUri, it) }
                 updateMessageStatus(messageId, MessageStatus.APPROVED)
+                addMessage(Message(text = "${diffs.size} file(s) written successfully.", isUser = false))
+                val rootNode = indexer.indexProject(rootUri)
+                _projectTree.value = rootNode
+                rootNode?.let { ctxBuf.updateDirectoryTree(indexer.getTreeStructure(it)) }
             } catch (e: Exception) {
-                addMessage(Message(text = "Error applying changes: ${e.message}", isUser = false))
+                addMessage(Message(text = "Apply error: ${e.message}", isUser = false))
+            } finally {
+                _agentPhase.value = AgentPhase.IDLE
             }
         }
     }
@@ -174,70 +235,87 @@ class QuonxViewModel(
         updateMessageStatus(messageId, MessageStatus.REJECTED)
     }
 
+    // ── Settings management ───────────────────────────────────────────────────
+
+    fun saveApiKey(provider: ModelProviderType, key: String) {
+        _settings.update { s ->
+            when (provider) {
+                ModelProviderType.OPENROUTER -> s.copy(openRouterKey = key)
+                ModelProviderType.GEMINI     -> s.copy(geminiKey = key)
+                ModelProviderType.MISTRAL    -> s.copy(mistralKey = key)
+                ModelProviderType.COHERE     -> s.copy(cohereKey = key)
+                else                         -> s
+            }
+        }
+    }
+
+    fun updateRoutingStrategy(strategy: RoutingStrategy) {
+        _settings.update { it.copy(routingStrategy = strategy) }
+        router.strategy = strategy
+    }
+
+    fun updateOllamaUrl(url: String)           { _settings.update { it.copy(ollamaUrl = url) } }
+    fun updateOllamaModel(model: String)       { _settings.update { it.copy(ollamaModel = model) } }
+    fun updateLlamaModelPath(path: String)     { _settings.update { it.copy(llamaModelPath = path) } }
+    fun updateRollingContext(enabled: Boolean) { _settings.update { it.copy(rollingContextEnabled = enabled) } }
+    fun updateIncludeTree(enabled: Boolean)    { _settings.update { it.copy(includeTreeInContext = enabled) } }
+
+    fun clearHistory() {
+        viewModelScope.launch {
+            messageDao.clearAll()
+            _messages.value = emptyList()
+            ctxBuf.clear()
+        }
+    }
+
+    // ── Private helpers ───────────────────────────────────────────────────────
+
+    private suspend fun addMessage(message: Message) {
+        _messages.update { it + message }
+        messageDao.insertMessage(message.toEntity(gson))
+    }
+
     private fun updateMessageStatus(id: String, status: MessageStatus) {
         viewModelScope.launch {
-            _messages.value = _messages.value.map {
-                if (it.id == id) {
-                    val updated = it.copy(status = status)
-                    // Update Room Database
-                    val gson = Gson()
-                    val entity = MessageEntity(
-                        id = updated.id,
-                        text = updated.text,
-                        isUser = updated.isUser,
-                        diff = updated.diff,
-                        fileDiffsJson = updated.fileDiffs?.let { diffs -> gson.toJson(diffs) },
-                        status = updated.status.name,
-                        timestamp = updated.timestamp
-                    )
-                    messageDao.updateMessage(entity)
-                    updated
-                } else {
-                    it
+            _messages.update { list ->
+                list.map { msg ->
+                    if (msg.id == id) {
+                        val updated = msg.copy(status = status)
+                        messageDao.updateMessage(updated.toEntity(gson))
+                        updated
+                    } else msg
                 }
             }
         }
     }
 
-    private fun extractDiff(response: String): String? {
-        // Look for <file_edit path="..."> blocks as specified in the architecture
-        val regex = Regex("<file_edit\\s+path=\"([^\"]+)\">(.*?)</file_edit>", RegexOption.DOT_MATCHES_ALL)
-        val matches = regex.findAll(response)
-        
-        if (matches.none()) return null
-        
-        // Return the full response containing the blocks so parseFileDiffs can process them
-        return response
+    private suspend fun buildProjectContext(rootUri: Uri?): String {
+        if (rootUri == null) return "(no project open)"
+        val rootNode = indexer.indexProject(rootUri) ?: return "(could not index project)"
+        return indexer.getTreeStructure(rootNode)
     }
 
-    private fun parseFileDiffs(diff: String?): List<FileDiff>? {
-        if (diff == null) return null
-        
-        val fileDiffs = mutableListOf<FileDiff>()
-        val regex = Regex("<file_edit\\s+path=\"([^\"]+)\">(.*?)</file_edit>", RegexOption.DOT_MATCHES_ALL)
-        val matches = regex.findAll(diff)
-        
-        for (match in matches) {
-            val path = match.groupValues[1]
-            val content = match.groupValues[2].trim()
-            
-            // Default to UPDATE, but if the file doesn't exist, FileManagementEngine should handle it
-            // We can infer CREATE if the path is new, but for now, UPDATE handles both if implemented correctly
-            fileDiffs.add(FileDiff(Operation.UPDATE, path, content))
-        }
-        
-        if (fileDiffs.isNotEmpty()) return fileDiffs
-        
-        // Fallback to older JSON or simple formats if needed
-        val gson = Gson()
-        try {
-            val type = object : TypeToken<List<FileDiff>>() {}.type
-            val parsedDiffs: List<FileDiff> = gson.fromJson(diff, type)
-            if (parsedDiffs.isNotEmpty()) return parsedDiffs
-        } catch (e: Exception) {
-            // Not a JSON array
-        }
+    // ── Entity conversion ─────────────────────────────────────────────────────
 
-        return null
-    }
+    private fun Message.toEntity(gson: Gson) = MessageEntity(
+        id            = id,
+        sessionId     = "default",
+        text          = text,
+        isUser        = isUser,
+        diff          = diff,
+        fileDiffsJson = fileDiffs?.let { gson.toJson(it) },
+        status        = status.name,
+        timestamp     = timestamp,
+    )
+
+    private fun MessageEntity.toMessage(gson: Gson, type: java.lang.reflect.Type): Message =
+        Message(
+            id        = id,
+            text      = text,
+            isUser    = isUser,
+            diff      = diff,
+            fileDiffs = fileDiffsJson?.let { gson.fromJson(it, type) },
+            status    = MessageStatus.valueOf(status),
+            timestamp = timestamp,
+        )
 }
