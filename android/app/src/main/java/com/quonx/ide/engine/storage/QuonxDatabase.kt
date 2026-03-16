@@ -10,14 +10,16 @@ import androidx.room.RoomDatabase
         MessageEntity::class,
         SessionEntity::class,
         VectorEmbeddingEntity::class,
+        ProjectEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class QuonxDatabase : RoomDatabase() {
     abstract fun messageDao(): MessageDao
     abstract fun sessionDao(): SessionDao
     abstract fun vectorEmbeddingDao(): VectorEmbeddingDao
+    abstract fun projectDao(): ProjectDao
 
     companion object {
         @Volatile
