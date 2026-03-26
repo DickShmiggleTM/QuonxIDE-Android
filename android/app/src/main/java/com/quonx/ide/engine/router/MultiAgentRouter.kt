@@ -20,8 +20,8 @@ class MultiAgentRouter(
     private val cloudProvider: CloudModelProvider,
     private val localProvider: LocalModelProvider,
     private val termuxEngine: TermuxEngine,
-    var strategy: RoutingStrategy = RoutingStrategy.CLOUD_FIRST,
-) {
+    override var strategy: RoutingStrategy = RoutingStrategy.CLOUD_FIRST,
+) : ModelRouter {
 
     /**
      * Route a task to the appropriate provider.

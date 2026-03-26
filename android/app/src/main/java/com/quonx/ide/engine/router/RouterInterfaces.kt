@@ -50,3 +50,13 @@ enum class ModelProviderType {
     OLLAMA,
     LLAMA_CPP,
 }
+
+/**
+ * Common interface for both [MultiAgentRouter] and [InferenceRouter].
+ * Agents depend on this interface rather than concrete routers.
+ */
+interface ModelRouter {
+    var strategy: RoutingStrategy
+    suspend fun routeTask(prompt: String, complexity: TaskComplexity): String
+    suspend fun streamTask(prompt: String, complexity: TaskComplexity, onChunk: (String) -> Unit)
+}
