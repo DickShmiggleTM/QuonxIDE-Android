@@ -4,7 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.quonx.ide.engine.indexer.CodebaseIndexer
 import com.quonx.ide.engine.indexer.FileNode
-import com.quonx.ide.engine.router.MultiAgentRouter
+import com.quonx.ide.engine.router.ModelRouter
 import com.quonx.ide.engine.router.TaskComplexity
 
 /**
@@ -18,7 +18,7 @@ import com.quonx.ide.engine.router.TaskComplexity
 class IndexerAgent(
     private val context: Context,
     private val indexer: CodebaseIndexer,
-    private val router: MultiAgentRouter,
+    private val router: ModelRouter,
 ) {
 
     /**

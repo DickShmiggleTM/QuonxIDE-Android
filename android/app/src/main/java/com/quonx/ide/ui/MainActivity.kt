@@ -10,8 +10,15 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.quonx.ide.engine.agents.InspectorAgent
+import com.quonx.ide.engine.apk.ApkLabEngine
+import com.quonx.ide.engine.apk.ApkSigner
+import com.quonx.ide.engine.bridge.InferenceRouter
+import com.quonx.ide.engine.bridge.TermuxSocketBridge
 import com.quonx.ide.engine.file.FileManagementEngine
 import com.quonx.ide.engine.indexer.CodebaseIndexer
+import com.quonx.ide.engine.indexer.TreeSitterEngine
+import com.quonx.ide.engine.project.ProjectManager
 import com.quonx.ide.engine.router.CloudModelProviderImpl
 import com.quonx.ide.engine.router.LocalModelProviderImpl
 import com.quonx.ide.engine.router.MultiAgentRouter
@@ -28,20 +35,54 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val cloudProvider = CloudModelProviderImpl()
-        val localProvider = LocalModelProviderImpl()
-        val termuxEngine  = TermuxEngine(this)
-        val router        = MultiAgentRouter(cloudProvider, localProvider, termuxEngine)
-        val fileEngine    = FileManagementEngine(this)
-        val indexer       = CodebaseIndexer(this)
-        val database      = QuonxDatabase.getDatabase(this)
-        val messageDao    = database.messageDao()
-        val appContext    = applicationContext
+        // ── Core dependencies ─────────────────────────────────────────────────
+        val cloudProvider    = CloudModelProviderImpl()
+        val localProvider    = LocalModelProviderImpl()
+        val termuxEngine     = TermuxEngine(this)
+
+        // Legacy router (still used by InspectorAgent for AI review calls)
+        val legacyRouter     = MultiAgentRouter(cloudProvider, localProvider, termuxEngine)
+
+        // ── Module 1: InferenceRouter (hot-swappable local/cloud) ─────────────
+        val socketBridge     = TermuxSocketBridge(port = 8080)
+        val inferenceRouter  = InferenceRouter(
+            cloudProvider  = cloudProvider,
+            localProvider  = localProvider,
+            socketBridge   = socketBridge,
+            termuxEngine   = termuxEngine,
+        )
+
+        // ── Core engines ──────────────────────────────────────────────────────
+        val fileEngine       = FileManagementEngine(this)
+        val indexer          = CodebaseIndexer(this)
+        val treeSitter       = TreeSitterEngine()
+
+        // ── Module 2: Project Manager ─────────────────────────────────────────
+        val database         = QuonxDatabase.getDatabase(this)
+        val projectManager   = ProjectManager(database.projectDao())
+
+        // ── Module 3: APK Lab ─────────────────────────────────────────────────
+        val apkLabEngine     = ApkLabEngine(applicationContext)
+        val apkSigner        = ApkSigner(applicationContext)
+
+        // ── Inspector Agent ───────────────────────────────────────────────────
+        val inspectorAgent   = InspectorAgent(treeSitter, legacyRouter)
 
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return QuonxViewModel(router, fileEngine, indexer, messageDao, appContext) as T
+                return QuonxViewModel(
+                    router          = legacyRouter,
+                    inferenceRouter = inferenceRouter,
+                    fileEngine      = fileEngine,
+                    indexer         = indexer,
+                    messageDao      = database.messageDao(),
+                    projectManager  = projectManager,
+                    apkLabEngine    = apkLabEngine,
+                    apkSigner       = apkSigner,
+                    inspectorAgent  = inspectorAgent,
+                    appContext       = applicationContext,
+                ) as T
             }
         }
 
@@ -56,6 +97,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+
+        // Handle launch intent (e.g. from external tools via QUONX action)
+        handleIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -63,8 +107,8 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
     }
 
-    private fun handleIntent(intent: Intent) {
-        if (intent.action == "com.quonx.ide.action.QUONX") {
+    private fun handleIntent(intent: Intent?) {
+        if (intent?.action == "com.quonx.ide.action.QUONX") {
             val prompt = intent.getStringExtra("prompt") ?: return
             if (::quonxViewModel.isInitialized) {
                 quonxViewModel.processQuonx(prompt)

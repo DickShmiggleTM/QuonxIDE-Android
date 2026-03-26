@@ -1,5 +1,6 @@
 package com.quonx.ide.ui.chat
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -7,8 +8,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,8 +21,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,12 +29,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
 import androidx.compose.material3.DrawerValue
@@ -47,6 +47,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -69,52 +72,57 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.quonx.ide.ui.apk.ApkLabScreen
 import com.quonx.ide.ui.chat.components.AgentPhase
 import com.quonx.ide.ui.chat.components.AgentStatusBadge
 import com.quonx.ide.ui.chat.components.MessageBubble
 import com.quonx.ide.ui.chat.components.ProjectTreePanel
+import com.quonx.ide.ui.project.ProjectSwitcherScreen
 import com.quonx.ide.ui.settings.SettingsScreen
 import com.quonx.ide.ui.theme.QuonxBackground
+import com.quonx.ide.ui.theme.QuonxOnSurface
 import com.quonx.ide.ui.theme.QuonxOutline
 import com.quonx.ide.ui.theme.QuonxPrimary
+import com.quonx.ide.ui.theme.QuonxSecondary
 import com.quonx.ide.ui.theme.QuonxSurface
+import com.quonx.ide.ui.theme.QuonxSurfaceVariant
 import kotlinx.coroutines.launch
+
+private enum class QuonxTab { CHAT, APK_LAB, PROJECTS }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QuonxChatScreen(viewModel: QuonxViewModel) {
-
-    val messages      by viewModel.messages.collectAsState()
-    val isProcessing  by viewModel.isProcessing.collectAsState()
-    val agentPhase    by viewModel.agentPhase.collectAsState()
-    val projectUri    by viewModel.projectRootUri.collectAsState()
-    val projectTree   by viewModel.projectTree.collectAsState()
-    val streamBuffer  by viewModel.streamBuffer.collectAsState()
-
-    var inputText     by remember { mutableStateOf("") }
+    var selectedTab   by remember { mutableStateOf(QuonxTab.CHAT) }
     var showSettings  by remember { mutableStateOf(false) }
+    var chatPrefill   by remember { mutableStateOf("") }
 
-    val listState      = rememberLazyListState()
-    val drawerState    = rememberDrawerState(DrawerValue.Closed)
-    val scope          = rememberCoroutineScope()
-    val snackbarState  = remember { SnackbarHostState() }
+    val allProjects   by viewModel.allProjects.collectAsState()
+    val context       = LocalContext.current
 
-    // SAF folder picker
+    // SAF pickers
     val folderPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
+        ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
         uri?.let { viewModel.setProjectRoot(it) }
     }
 
-    // Auto-scroll to bottom on new messages
-    LaunchedEffect(messages.size, streamBuffer) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
-        }
+    val newProjectPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        uri?.let { viewModel.addProject(it, "") }
+    }
+
+    val apkPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        uri?.let { viewModel.openApk(it) }
     }
 
     if (showSettings) {
@@ -122,12 +130,157 @@ fun QuonxChatScreen(viewModel: QuonxViewModel) {
         return
     }
 
+    Scaffold(
+        containerColor = QuonxBackground,
+        bottomBar = {
+            QuonxBottomNav(
+                selected     = selectedTab,
+                projectCount = allProjects.size,
+                onSelect     = { selectedTab = it },
+            )
+        },
+    ) { innerPadding ->
+        Box(modifier = Modifier.padding(innerPadding)) {
+            when (selectedTab) {
+                QuonxTab.CHAT -> ChatTab(
+                    viewModel    = viewModel,
+                    initialText  = chatPrefill,
+                    onClearPrefill = { chatPrefill = "" },
+                    onFolderPick = { folderPicker.launch(null) },
+                    onSettings   = { showSettings = true },
+                )
+
+                QuonxTab.APK_LAB -> ApkLabScreen(
+                    viewModel      = viewModel,
+                    onOpenApkPicker = {
+                        apkPicker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*"))
+                    },
+                    onAskAgent = { prefill ->
+                        chatPrefill = prefill
+                        selectedTab = QuonxTab.CHAT
+                    },
+                    onInstallApk = {
+                        val shareUri = viewModel.getSignedApkShareUri()
+                        if (shareUri != null) {
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(shareUri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }
+                    },
+                )
+
+                QuonxTab.PROJECTS -> ProjectSwitcherScreen(
+                    viewModel    = viewModel,
+                    onPickFolder = { newProjectPicker.launch(null) },
+                )
+            }
+        }
+    }
+}
+
+// ── Bottom Navigation ─────────────────────────────────────────────────────────
+
+@Composable
+private fun QuonxBottomNav(
+    selected: QuonxTab,
+    projectCount: Int,
+    onSelect: (QuonxTab) -> Unit,
+) {
+    NavigationBar(
+        containerColor = QuonxSurface,
+        tonalElevation = 0.dp,
+    ) {
+        NavigationBarItem(
+            selected = selected == QuonxTab.CHAT,
+            onClick  = { onSelect(QuonxTab.CHAT) },
+            icon     = { Icon(Icons.Default.Chat, contentDescription = "Chat") },
+            label    = { Text("Chat", fontFamily = FontFamily.Monospace, fontSize = 11.sp) },
+            colors   = navBarColors(),
+        )
+        NavigationBarItem(
+            selected = selected == QuonxTab.APK_LAB,
+            onClick  = { onSelect(QuonxTab.APK_LAB) },
+            icon     = { Icon(Icons.Default.Android, contentDescription = "APK Lab") },
+            label    = { Text("APK Lab", fontFamily = FontFamily.Monospace, fontSize = 11.sp) },
+            colors   = navBarColors(),
+        )
+        NavigationBarItem(
+            selected = selected == QuonxTab.PROJECTS,
+            onClick  = { onSelect(QuonxTab.PROJECTS) },
+            icon     = {
+                BadgedBox(
+                    badge = {
+                        if (projectCount > 0) {
+                            Badge(containerColor = QuonxSecondary) {
+                                Text("$projectCount", fontSize = 9.sp)
+                            }
+                        }
+                    }
+                ) {
+                    Icon(Icons.Default.FolderSpecial, contentDescription = "Projects")
+                }
+            },
+            label    = { Text("Projects", fontFamily = FontFamily.Monospace, fontSize = 11.sp) },
+            colors   = navBarColors(),
+        )
+    }
+}
+
+@Composable
+private fun navBarColors() = NavigationBarItemDefaults.colors(
+    selectedIconColor   = QuonxPrimary,
+    selectedTextColor   = QuonxPrimary,
+    unselectedIconColor = QuonxOnSurface.copy(alpha = 0.5f),
+    unselectedTextColor = QuonxOnSurface.copy(alpha = 0.5f),
+    indicatorColor      = QuonxSurfaceVariant,
+)
+
+// ── Chat Tab ──────────────────────────────────────────────────────────────────
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatTab(
+    viewModel: QuonxViewModel,
+    initialText: String,
+    onClearPrefill: () -> Unit,
+    onFolderPick: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    val messages      by viewModel.messages.collectAsState()
+    val isProcessing  by viewModel.isProcessing.collectAsState()
+    val agentPhase    by viewModel.agentPhase.collectAsState()
+    val projectUri    by viewModel.projectRootUri.collectAsState()
+    val projectTree   by viewModel.projectTree.collectAsState()
+    val streamBuffer  by viewModel.streamBuffer.collectAsState()
+
+    var inputText     by remember { mutableStateOf(initialText) }
+    val listState      = rememberLazyListState()
+    val drawerState    = rememberDrawerState(DrawerValue.Closed)
+    val scope          = rememberCoroutineScope()
+    val snackbarState  = remember { SnackbarHostState() }
+
+    // Apply prefill when switching to chat tab from APK Lab
+    LaunchedEffect(initialText) {
+        if (initialText.isNotEmpty()) {
+            inputText = initialText
+            onClearPrefill()
+        }
+    }
+
+    // Auto-scroll to bottom
+    LaunchedEffect(messages.size, streamBuffer) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.size - 1)
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet(
-                drawerContainerColor = QuonxSurface,
-            ) {
+            ModalDrawerSheet(drawerContainerColor = QuonxSurface) {
                 ProjectTreePanel(
                     rootNode    = projectTree,
                     onFileClick = { node ->
@@ -144,11 +297,7 @@ fun QuonxChatScreen(viewModel: QuonxViewModel) {
             containerColor = QuonxBackground,
             snackbarHost   = {
                 SnackbarHost(snackbarState) { data ->
-                    Snackbar(
-                        snackbarData    = data,
-                        containerColor  = QuonxSurface,
-                        contentColor    = MaterialTheme.colorScheme.onSurface,
-                    )
+                    Snackbar(snackbarData = data, containerColor = QuonxSurface, contentColor = MaterialTheme.colorScheme.onSurface)
                 }
             },
             topBar = {
@@ -156,9 +305,10 @@ fun QuonxChatScreen(viewModel: QuonxViewModel) {
                     title = {
                         Column {
                             Text(
-                                text  = "Quonx IDE",
+                                text  = "Quonx Ultra",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = QuonxPrimary,
+                                fontFamily = FontFamily.Monospace,
                             )
                             if (projectUri != null) {
                                 Text(
@@ -175,13 +325,11 @@ fun QuonxChatScreen(viewModel: QuonxViewModel) {
                         }
                     },
                     actions = {
-                        // Agent phase badge
                         AgentStatusBadge(phase = agentPhase, modifier = Modifier.padding(end = 4.dp))
-
-                        IconButton(onClick = { folderPicker.launch(null) }) {
+                        IconButton(onClick = onFolderPick) {
                             Icon(Icons.Default.FolderOpen, contentDescription = "Open project", tint = MaterialTheme.colorScheme.onSurface)
                         }
-                        IconButton(onClick = { showSettings = true }) {
+                        IconButton(onClick = onSettings) {
                             Icon(Icons.Default.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onSurface)
                         }
                     },
@@ -190,10 +338,10 @@ fun QuonxChatScreen(viewModel: QuonxViewModel) {
             },
             bottomBar = {
                 ChatInputBar(
-                    value       = inputText,
-                    isProcessing = isProcessing,
+                    value         = inputText,
+                    isProcessing  = isProcessing,
                     onValueChange = { inputText = it },
-                    onSend = {
+                    onSend        = {
                         val text = inputText.trim()
                         if (text.isNotEmpty()) {
                             viewModel.processQuonx(text)
@@ -202,19 +350,19 @@ fun QuonxChatScreen(viewModel: QuonxViewModel) {
                     },
                 )
             },
-        ) { innerPadding ->
+        ) { padding ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
+                    .padding(padding),
             ) {
                 if (messages.isEmpty() && !isProcessing) {
                     EmptyState(modifier = Modifier.align(Alignment.Center))
                 }
 
                 LazyColumn(
-                    state       = listState,
-                    modifier    = Modifier
+                    state    = listState,
+                    modifier = Modifier
                         .fillMaxSize()
                         .padding(horizontal = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -226,8 +374,6 @@ fun QuonxChatScreen(viewModel: QuonxViewModel) {
                             onReject  = { viewModel.rejectChanges(it) },
                         )
                     }
-
-                    // Live streaming indicator
                     if (streamBuffer.isNotEmpty()) {
                         item(key = "stream") {
                             StreamingIndicator(text = streamBuffer)
@@ -239,7 +385,7 @@ fun QuonxChatScreen(viewModel: QuonxViewModel) {
     }
 }
 
-// ── Sub-components ─────────────────────────────────────────────────────────────
+// ── Sub-components ────────────────────────────────────────────────────────────
 
 @Composable
 private fun ChatInputBar(
@@ -277,37 +423,34 @@ private fun ChatInputBar(
             keyboardActions = KeyboardActions(onSend = { onSend() }),
             maxLines      = 6,
             colors        = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor   = QuonxPrimary,
-                unfocusedBorderColor = QuonxOutline,
+                focusedBorderColor      = QuonxPrimary,
+                unfocusedBorderColor    = QuonxOutline,
                 focusedContainerColor   = QuonxSurface,
                 unfocusedContainerColor = QuonxSurface,
-                cursorColor          = QuonxPrimary,
+                cursorColor             = QuonxPrimary,
             ),
         )
 
-        // Send / loading button
         Box(
             modifier = Modifier
                 .size(48.dp)
                 .clip(CircleShape)
                 .background(if (isProcessing) QuonxSurface else QuonxPrimary)
-                .clickable(enabled = !isProcessing || value.isNotEmpty()) {
-                    if (!isProcessing) onSend()
-                },
+                .clickable(enabled = !isProcessing) { if (!isProcessing) onSend() },
             contentAlignment = Alignment.Center,
         ) {
             if (isProcessing) {
                 CircularProgressIndicator(
-                    modifier  = Modifier.size(24.dp),
-                    color     = QuonxPrimary,
+                    modifier    = Modifier.size(24.dp),
+                    color       = QuonxPrimary,
                     strokeWidth = 2.dp,
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Default.ArrowUpward,
+                    imageVector        = Icons.Default.ArrowUpward,
                     contentDescription = "Send",
-                    tint        = Color(0xFF001F29),
-                    modifier    = Modifier.size(22.dp),
+                    tint               = Color(0xFF001F29),
+                    modifier           = Modifier.size(22.dp),
                 )
             }
         }
@@ -341,9 +484,10 @@ private fun EmptyState(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text  = "Quonx IDE",
+            text  = "Quonx Ultra",
             style = MaterialTheme.typography.headlineSmall,
             color = QuonxPrimary,
+            fontFamily = FontFamily.Monospace,
         )
         Text(
             text  = "Describe your project goal to start\nagentic vibe coding",
@@ -360,11 +504,12 @@ private fun EmptyState(modifier: Modifier = Modifier) {
                 "Build a REST API client in Kotlin",
                 "Add a dark mode toggle to MainActivity",
                 "! ./gradlew build",
+                "Open APK Lab → modify AndroidManifest",
             ).forEach { hint ->
                 Text(
-                    text     = hint,
-                    style    = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    color    = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                    text  = hint,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
                 )
             }
         }

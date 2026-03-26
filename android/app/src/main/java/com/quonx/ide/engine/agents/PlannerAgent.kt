@@ -1,6 +1,6 @@
 package com.quonx.ide.engine.agents
 
-import com.quonx.ide.engine.router.MultiAgentRouter
+import com.quonx.ide.engine.router.ModelRouter
 import com.quonx.ide.engine.router.TaskComplexity
 
 /**
@@ -9,7 +9,7 @@ import com.quonx.ide.engine.router.TaskComplexity
  * Receives the raw user prompt + current project context and emits a
  * structured, step-by-step blueprint that the CoderAgent can execute.
  */
-class PlannerAgent(private val router: MultiAgentRouter) {
+class PlannerAgent(private val router: ModelRouter) {
 
     companion object {
         private val SYSTEM_PROMPT = """
